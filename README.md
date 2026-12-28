@@ -77,12 +77,14 @@ Built as an enhanced fork of the original X-UI project, 3X-UI adds broader proto
 bash <(curl -fsSL https://raw.githubusercontent.com/xiaozhou-159/3x-ui/main/install.sh)
 ```
 
-> This fork removes the panel's paid placements and donation links. With no stable release, the installer builds this fork's main branch on Debian or Ubuntu with systemd (amd64 or arm64). To build explicitly, add `source` to the command above. The build installs compilation packages via apt and runs with a temporary unprivileged user. Pinned versions and panel updates require releases in **this fork**. Upstream Docker images do not contain these changes.
+> This fork removes paid placements and donation links. Push build-related changes to `main` or run [Publish Linux installers](https://github.com/xiaozhou-159/3x-ui/actions/workflows/fork-release.yml) manually. GitHub Actions publishes Linux amd64 and arm64 packages and SHA-256 files to [Releases](https://github.com/xiaozhou-159/3x-ui/releases) after both builds pass. The fork uses the upstream major and minor versions with 10000 plus the workflow run number as its patch number.
+>
+> The default command downloads and verifies a published release from this fork. Wait for the first release before installing. Explicitly pass `source` to compile locally on Debian or Ubuntu with systemd. Upstream Docker images do not include these changes.
 
-To install a specific version, append its tag (e.g. `v3.7.0`):
+To install a specific version, append its tag (e.g. `v3.13.10001`):
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/xiaozhou-159/3x-ui/main/install.sh) v3.7.0
+bash <(curl -fsSL https://raw.githubusercontent.com/xiaozhou-159/3x-ui/main/install.sh) v3.13.10001
 ```
 
 To install the rolling **dev** build (latest per-commit pre-release from `main`, not a stable release), pass `dev-latest`:

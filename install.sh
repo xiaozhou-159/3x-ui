@@ -2286,15 +2286,6 @@ _install_xui_service_unit() {
     return 0
 }
 
-# Forks may have no stable release yet, even after a dev build.
-# Never turn connection failures, rate limits or server errors into a source install.
-fork_has_no_stable_release() {
-    local status
-    status=$(curl -sSL --retry 2 --connect-timeout 10 --max-time 30 -o /dev/null -w '%{http_code}' \
-        'https://api.github.com/repos/xiaozhou-159/3x-ui/releases/latest') || return 1
-    [[ "$status" == 404 ]]
-}
-
 build_fork_archive() {
     local platform
     platform=$(arch) || return 1
@@ -2311,7 +2302,8 @@ build_fork_archive() {
         -p ProtectHome=yes -p NoNewPrivileges=yes -p ProtectSystem=strict \
         /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -seu -- "$platform" > "$1" <<'BUILD_FORK'
 work=$(mktemp -d /var/tmp/x-ui-build.XXXXXXXX)
-trap 'rm -rf -- "$work"' EXIT
+# PrivateTmp owns /var/tmp for the lifetime of this transient service.
+# Let systemd remove it, including Go's read-only module cache.
 export HOME="$work" GIT_TERMINAL_PROMPT=0
 git clone --quiet --depth 1 --single-branch --branch main \
     https://github.com/xiaozhou-159/3x-ui.git "$work/src" >&2
@@ -2478,7 +2470,7 @@ install_x-ui() {
     elif [ $# == 0 ]; then
         tag_version=$(resolve_latest_tag)
         if [[ -z "$tag_version" ]]; then
-            echo -e "${red}Failed to fetch x-ui version, it may be due to GitHub API restrictions, please try it later${plain}"
+            echo -e "${red}No published installer found or GitHub is unavailable. Check https://github.com/xiaozhou-159/3x-ui/releases and retry after the build finishes.${plain}"
             exit 1
         fi
         if [[ ! "$tag_version" =~ ^v?[0-9]{1,6}\.[0-9]{1,6}(\.[0-9]{1,6})?([.-][0-9A-Za-z.-]+)?$ ]]; then
@@ -2875,7 +2867,4 @@ install_x-ui() {
 
 echo -e "${green}Running...${plain}"
 install_base
-if [[ $# == 0 ]] && fork_has_no_stable_release; then
-    set -- source
-fi
 install_x-ui "$@"

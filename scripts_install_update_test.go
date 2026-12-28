@@ -746,6 +746,8 @@ func TestInstallStagesArchiveBeforeRemovingExisting(t *testing.T) {
 		wantBackup bool
 		wantStart  bool
 	}{
+		{name: "automatic release installs a verified fork build", mode: "published", wantMsg: "Checksum verified:", wantStart: true},
+		{name: "missing release leaves the running panel untouched", mode: "unpublished", wantMsg: "No published installer", preStop: true},
 		{name: "fork source package installs the matching CLI", mode: "source", wantMsg: "source", wantStart: true},
 		{name: "failed fork build does not stop the running panel", mode: "build_failure", wantMsg: "Fork build failed", preStop: true},
 		{name: "corrupt archive leaves existing install untouched", mode: "corrupt", wantMsg: "Failed to extract", preStop: true},
@@ -876,12 +878,14 @@ find() {
 curl() {
     if [[ "$*" == *"releases/latest"* && "$*" == *"%{url_effective}"* ]]; then
         case "$TEST_MODE" in
+            published) printf 'https://github.com/xiaozhou-159/3x-ui/releases/tag/v3.13.10001' ;;
             bad_tag_redirect) printf 'https://github.com/xiaozhou-159/3x-ui/releases/tag/../v3.8.0' ;;
             *) printf 'https://github.com/xiaozhou-159/3x-ui/releases/latest' ;;
         esac
         return 0
     fi
     if [[ "$*" == *"api.github.com"* ]]; then
+        if [[ "$TEST_MODE" == unpublished ]]; then printf '{"message":"Not Found"}\n'; return 0; fi
         printf '{"tag_name":"../v3.8.0"}\n'
         return 0
     fi
@@ -919,7 +923,7 @@ case "$TEST_MODE" in
     source|build_failure) install_x-ui source ;;
     legacy) install_x-ui v3.7.0 ;;
     rolling) install_x-ui dev ;;
-    bad_tag_redirect|bad_tag_api) install_x-ui ;;
+    bad_tag_redirect|bad_tag_api|published|unpublished) install_x-ui ;;
     *) install_x-ui v3.8.0 ;;
 esac
 `
@@ -930,7 +934,7 @@ esac
 			cmd.Dir = dir
 			cmd.Env = append(filterEnv(os.Environ(), "XUI_", "TEST_"), "TEST_ROOT="+dir, "TEST_MODE="+tc.mode)
 			out, err := runStagingScript(t, cmd, dir, tc.mode == "interrupted")
-			if (err == nil) != (tc.mode == "source" || tc.mode == "legacy" || tc.mode == "linked_bin" || tc.mode == "rolling") || !strings.Contains(string(out), tc.wantMsg) {
+			if (err == nil) != (tc.mode == "published" || tc.mode == "source" || tc.mode == "legacy" || tc.mode == "linked_bin" || tc.mode == "rolling") || !strings.Contains(string(out), tc.wantMsg) {
 				t.Fatalf("unexpected result, want message %q, got err=%v\n%s", tc.wantMsg, err, out)
 			}
 			if tc.mode == "interrupted" {
@@ -964,6 +968,9 @@ esac
 				}
 			}
 			events := readScriptState(t, dir, "events")
+			if tc.mode == "published" && !strings.Contains(readScriptState(t, dir, "downloads"), "xiaozhou-159/3x-ui/releases/download/v3.13.10001/x-ui-linux-amd64.tar.gz") {
+				t.Fatal("installer did not fetch the versioned release from this fork")
+			}
 			if tc.mode == "source" && readScriptState(t, dir, "bin/x-ui") != "fork-menu" {
 				t.Fatal("source install did not use the CLI in its archive")
 			}
@@ -1155,28 +1162,4 @@ func filterEnv(env []string, prefixes ...string) []string {
 		}
 	}
 	return out
-}
-
-func TestForkSourceFallback(t *testing.T) {
-	bash := requireBash(t)
-	driver := scriptFunction(t, "install.sh", "fork_has_no_stable_release") + `
-curl() {
-    [[ "$*" == *"https://api.github.com/repos/xiaozhou-159/3x-ui/releases/latest"* ]] || return 1
-    printf '%s' "$STUB_STATUS"
-    return "$STUB_RC"
-}
-fork_has_no_stable_release
-`
-	for _, tc := range []struct {
-		status, rc string
-		build      bool
-	}{
-		{"404", "0", true}, {"200", "0", false}, {"403", "0", false}, {"500", "0", false}, {"404", "28", false},
-	} {
-		cmd := exec.Command(bash, "-c", driver)
-		cmd.Env = append(os.Environ(), "STUB_STATUS="+tc.status, "STUB_RC="+tc.rc)
-		if (cmd.Run() == nil) != tc.build {
-			t.Errorf("source build selection is wrong for HTTP %s, curl exit %s", tc.status, tc.rc)
-		}
-	}
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Called from the fork checkout by install.sh in a disposable, unprivileged
-# service. Only the package stream may be written to stdout.
+# Called by GitHub Actions or an explicit source install in an unprivileged
+# temporary checkout. Only the package stream may be written to stdout.
 set -euo pipefail
 [[ $EUID != 0 ]] || { echo 'Do not build the panel as root.' >&2; exit 1; }
 exec 3>&1 1>&2
@@ -33,7 +33,7 @@ fetch() {
 
 # Run inside the checkout. Toolchains and caches live outside the source tree.
 [[ "$PWD" == "$HOME/src" && -f ./go.mod && ! -e "$HOME/go" ]] || {
-    echo 'Expected a disposable build directory created by install.sh.'
+    echo 'Expected a disposable build directory with a fresh checkout under HOME/src.'
     exit 1
 }
 mkdir -p "$HOME/node" "$HOME/package/x-ui/bin"
@@ -43,7 +43,8 @@ fetch "https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-$node_arch.tar.xz" "
 tar -xzf "$HOME/go.tar.gz" -C "$HOME"
 tar -xJf "$HOME/node.tar.xz" --strip-components=1 -C "$HOME/node"
 export PATH="$HOME/go/bin:$HOME/node/bin:/usr/bin:/bin"
-export GOPATH="$HOME/gopath"
+mkdir -p "$HOME/tmp"
+export GOPATH="$HOME/gopath" TMPDIR="$HOME/tmp"
 export GOTOOLCHAIN=local GOENV=off GOTELEMETRY=off GOMAXPROCS=2 GOMEMLIMIT=768MiB
 export RAYON_NUM_THREADS=2 NODE_OPTIONS=--max-old-space-size=1100
 export STORYBOOK_DISABLE_TELEMETRY=1
@@ -54,7 +55,11 @@ export STORYBOOK_DISABLE_TELEMETRY=1
 )
 go mod download
 go mod verify
-CGO_ENABLED=1 go build -p 2 -mod=readonly -trimpath -ldflags='-s -w' -o "$dest/x-ui" .
+ldflags='-s -w'
+if [[ "${CC:-}" == musl-gcc ]]; then
+    ldflags+=' -linkmode external -extldflags -static'
+fi
+CGO_ENABLED=1 go build -p 2 -mod=readonly -trimpath -ldflags="$ldflags" -o "$dest/x-ui" .
 cp x-ui.sh x-ui.service.debian x-ui.service.arch x-ui.service.rhel "$dest/"
 mkdir -p "$dest/deploy/postgres-maintenance" "$dest/scripts"
 cp deploy/postgres-maintenance/3x-ui-pg-maintenance.{service,timer} "$dest/deploy/postgres-maintenance/"

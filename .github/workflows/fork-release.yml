@@ -1,0 +1,143 @@
+name: Publish Linux installers
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/fork-release.yml"
+      - "scripts/build-linux-source.sh"
+      - "scripts/install-postgres-maintenance.sh"
+      - "deploy/postgres-maintenance/**"
+      - "install.sh"
+      - "update.sh"
+      - "x-ui.sh"
+      - "x-ui.service.*"
+      - "x-ui.rc"
+      - "**.go"
+      - "go.mod"
+      - "go.sum"
+      - "internal/**"
+      - "frontend/**"
+
+permissions:
+  contents: read
+
+# Never cancel a release in the middle of an upload.
+concurrency:
+  group: fork-linux-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'xiaozhou-159/3x-ui' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Reserve a numeric version in the fork's patch range
+        id: version
+        run: |
+          base=$(tr -d '[:space:]' < internal/config/version)
+          [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $GITHUB_RUN_NUMBER -lt 990000 ]]
+          echo "version=${base%.*}.$((10000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install static C toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Build and verify the installation package
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          package="x-ui-linux-$ARCH.tar.gz"
+          work=$(mktemp -d "$RUNNER_TEMP/build.XXXXXXXX")
+          mkdir "$work/src"
+          git archive "$GITHUB_SHA" | tar -x -C "$work/src"
+          (
+            export HOME="$work" CC=musl-gcc
+            cd "$work/src"
+            printf '%s' "$VERSION" > internal/config/version
+            bash scripts/build-linux-source.sh "$ARCH"
+          ) > "$package"
+          mkdir verify
+          tar -xzf "$package" -C verify
+          test "$(verify/x-ui/x-ui -v)" = "$VERSION"
+          file verify/x-ui/x-ui | grep -F 'statically linked'
+          cmp x-ui.sh verify/x-ui/x-ui.sh
+          for f in x-ui.service.debian "bin/xray-linux-$ARCH" "bin/mtg-linux-$ARCH" bin/geoip.dat bin/geosite.dat; do
+            test -s "verify/x-ui/$f"
+          done
+          sha256sum "$package" > "$package.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-${{ matrix.arch }}
+          path: |
+            x-ui-linux-${{ matrix.arch }}.tar.gz
+            x-ui-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 5
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: installer-*
+          merge-multiple: true
+      - name: Publish both architectures together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          files=()
+          for arch in amd64 arm64; do
+            pkg="x-ui-linux-$arch.tar.gz"
+            test -s "$pkg"
+            test "$(sha256sum "$pkg")" = "$(cat "$pkg.sha256")"
+            files+=("$pkg" "$pkg.sha256")
+          done
+          if [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" != "$GITHUB_SHA" ]]; then
+            echo "Skipping stale run for $GITHUB_SHA"
+            exit 0
+          fi
+          tag="v$VERSION"
+          if gh release view "$tag" --json isDraft --jq .isDraft | grep -qx false; then
+            echo "$tag is already published."
+            exit 0
+          fi
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --draft --target "$GITHUB_SHA" \
+              --title "3X-UI $tag · Linux" --notes "Linux amd64 and arm64. Source: $GITHUB_SHA"
+          fi
+          test "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
+          gh release upload "$tag" "${files[@]}" --clobber
+          gh release edit "$tag" --draft=false --latest

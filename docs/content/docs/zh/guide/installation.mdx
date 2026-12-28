@@ -25,12 +25,14 @@ Virtuozzo、Arch、Manjaro、openSUSE（Tumbleweed/Leap）、Alpine——以及 
 bash <(curl -fsSL https://raw.githubusercontent.com/xiaozhou-159/3x-ui/main/install.sh)
 ```
 
-> 这个分支移除了面板广告和捐赠入口。仓库尚未发布稳定版时，安装器会在使用 systemd 的 Debian 或 Ubuntu 上从本仓库的 main 分支编译，支持 amd64 和 arm64。也可在命令末尾加 `source` 明确选择源码安装。脚本通过 apt 安装编译依赖，使用临时低权限用户构建。指定版本安装和面板在线升级需要本仓库发布对应版本。上游 Docker 镜像不包含这些修改。
+> 本分支已移除面板广告和捐赠入口。推送构建相关改动到 `main` 或在 [Actions](https://github.com/xiaozhou-159/3x-ui/actions/workflows/fork-release.yml) 手动运行 Publish Linux installers 后，GitHub 会编译 Linux amd64 和 arm64 安装包。两种架构都通过检查后，安装包和 SHA-256 校验文件会一起发布到 [Releases](https://github.com/xiaozhou-159/3x-ui/releases)。版本号沿用上游主次版本，补丁号为 10000 加工作流运行编号。
+>
+> 默认安装只下载并校验本仓库的正式版。首次发布完成前请等待。仅在主动传入 `source` 时才会在服务器编译，需要使用 systemd 的 Debian 或 Ubuntu。上游 Docker 镜像不包含这些修改。
 
 在命令后附加标签即可安装**指定版本**：
 
 ```bash title="pinned version"
-bash <(curl -fsSL https://raw.githubusercontent.com/xiaozhou-159/3x-ui/main/install.sh) v3.4.0
+bash <(curl -fsSL https://raw.githubusercontent.com/xiaozhou-159/3x-ui/main/install.sh) v3.13.10001
 ```
 
 传入 `dev-latest` 可安装滚动更新的**开发版**构建（来自 `main` 的最新逐提交预发布版本
