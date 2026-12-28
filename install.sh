@@ -2286,19 +2286,54 @@ _install_xui_service_unit() {
     return 0
 }
 
+# Forks may have no stable release yet, even after a dev build.
+# Never turn connection failures, rate limits or server errors into a source install.
+fork_has_no_stable_release() {
+    local status
+    status=$(curl -sSL --retry 2 --connect-timeout 10 --max-time 30 -o /dev/null -w '%{http_code}' \
+        'https://api.github.com/repos/xiaozhou-159/3x-ui/releases/latest') || return 1
+    [[ "$status" == 404 ]]
+}
+
+build_fork_archive() {
+    local platform
+    platform=$(arch) || return 1
+    case "$release/$platform" in
+        debian/amd64|debian/arm64|ubuntu/amd64|ubuntu/arm64) ;;
+        *) echo 'Source installs require Debian or Ubuntu on amd64 or arm64.' >&2; return 1 ;;
+    esac
+    command -v systemd-run >/dev/null || return 1
+    echo 'Building xiaozhou-159/3x-ui from main. The initial build may take several minutes.' >&2
+    apt-get install -y -q --no-install-recommends build-essential git xz-utils unzip || return 1
+    # Do not expose the installer environment, database or SSH credentials to
+    # the build. All temporary downloads are owned by a transient service user.
+    systemd-run --quiet --wait --pipe -p DynamicUser=yes -p PrivateTmp=yes \
+        -p ProtectHome=yes -p NoNewPrivileges=yes -p ProtectSystem=strict \
+        /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/bash -seu -- "$platform" > "$1" <<'BUILD_FORK'
+work=$(mktemp -d /var/tmp/x-ui-build.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+export HOME="$work" GIT_TERMINAL_PROMPT=0
+git clone --quiet --depth 1 --single-branch --branch main \
+    https://github.com/xiaozhou-159/3x-ui.git "$work/src" >&2
+cd "$work/src"
+git rev-parse HEAD >&2
+bash scripts/build-linux-source.sh "$1"
+BUILD_FORK
+}
+
 # resolve_latest_tag prints the latest stable release tag. It prefers the web
 # releases/latest redirect, which is not subject to the unauthenticated API's
 # 60 req/h-per-IP limit that trips shared CI/CGNAT addresses (the install then
 # fails with "Failed to fetch x-ui version"), and falls back to the API.
 resolve_latest_tag() {
     local url tag
-    url=$(curl -sSLI -o /dev/null -w '%{url_effective}' --retry 5 --retry-delay 3 --connect-timeout 15 --max-time 60 "https://github.com/MHSanaei/3x-ui/releases/latest" 2>/dev/null)
+    url=$(curl -sSLI -o /dev/null -w '%{url_effective}' --retry 5 --retry-delay 3 --connect-timeout 15 --max-time 60 "https://github.com/xiaozhou-159/3x-ui/releases/latest" 2>/dev/null)
     tag=${url##*/tag/}
     if [[ "$tag" != "$url" && -n "$tag" && "$tag" != "latest" ]]; then
         echo "$tag"
         return 0
     fi
-    curl -Ls --retry 5 --retry-delay 3 --connect-timeout 15 --max-time 60 "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest" | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p'
+    curl -Ls --retry 5 --retry-delay 3 --connect-timeout 15 --max-time 60 "https://api.github.com/repos/xiaozhou-159/3x-ui/releases/latest" | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p'
 }
 
 # Legacy pinned releases may genuinely lack a checksum. Bound the numeric
@@ -2348,7 +2383,7 @@ require_repo_files() {
     shift
     [[ "${ref}" == "main" ]] && return 0
     for name in "$@"; do
-        status=$(curl -sIL --retry 3 --connect-timeout 15 -o /dev/null -w '%{http_code}' "https://raw.githubusercontent.com/MHSanaei/3x-ui/${ref}/${name}")
+        status=$(curl -sIL --retry 3 --connect-timeout 15 -o /dev/null -w '%{http_code}' "https://raw.githubusercontent.com/xiaozhou-159/3x-ui/${ref}/${name}")
         if [[ "${status}" != "200" ]]; then
             echo -e "${red}${name} is not available for ${ref} (HTTP ${status})${plain}"
             echo -e "${red}Install a release that ships it, or 'dev' for the rolling build. Your existing installation has not been touched.${plain}"
@@ -2434,7 +2469,13 @@ install_x-ui() {
     archive="${install_stage}/x-ui-linux-$(arch).tar.gz"
 
     # Download resources
-    if [ $# == 0 ]; then
+    if [[ "${1:-}" == source ]]; then
+        tag_version=source
+        build_fork_archive "$archive" || {
+            echo 'Fork build failed. The existing installation is untouched.' >&2
+            exit 1
+        }
+    elif [ $# == 0 ]; then
         tag_version=$(resolve_latest_tag)
         if [[ -z "$tag_version" ]]; then
             echo -e "${red}Failed to fetch x-ui version, it may be due to GitHub API restrictions, please try it later${plain}"
@@ -2445,7 +2486,7 @@ install_x-ui() {
             exit 1
         fi
         echo -e "Got x-ui latest version: ${tag_version}, beginning the installation..."
-        curl -fLR --retry 5 --retry-delay 3 --connect-timeout 15 --speed-limit 1 --speed-time 300 -o "${archive}" "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz"
+        curl -fLR --retry 5 --retry-delay 3 --connect-timeout 15 --speed-limit 1 --speed-time 300 -o "${archive}" "https://github.com/xiaozhou-159/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz"
         if [[ $? -ne 0 ]]; then
             echo -e "${red}Downloading x-ui failed, please be sure that your server can access GitHub ${plain}"
             exit 1
@@ -2455,7 +2496,7 @@ install_x-ui() {
             echo -e "${red}Downloaded x-ui release archive is empty${plain}"
             exit 1
         fi
-        verify_release_checksum "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz" "${archive}" "latest" || exit 1
+        verify_release_checksum "https://github.com/xiaozhou-159/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz" "${archive}" "latest" || exit 1
     else
         tag_version=$1
         # The rolling dev channel ships under a fixed, non-semver tag that is
@@ -2474,7 +2515,7 @@ install_x-ui() {
             fi
         fi
 
-        url="https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz"
+        url="https://github.com/xiaozhou-159/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz"
         echo -e "Beginning to install x-ui ${tag_version}"
         curl -fLR --retry 5 --retry-delay 3 --connect-timeout 15 --speed-limit 1 --speed-time 300 -o "${archive}" "${url}"
         if [[ $? -ne 0 ]]; then
@@ -2491,17 +2532,20 @@ install_x-ui() {
     # x-ui.sh, x-ui.rc and the unit files must come from the same release as
     # the binary; only the rolling dev build tracks main.
     local script_ref="${tag_version}"
-    if [[ "${tag_version}" == "dev-latest" ]]; then
+    if [[ "${tag_version}" == "dev-latest" || "${tag_version}" == "source" ]]; then
         script_ref="main"
     fi
-    # The unit files are only fetched when the release tarball lacks them, so
-    # they are checked at that point instead of here.
-    local required_files=("x-ui.sh")
-    [[ $release == "alpine" ]] && required_files+=("x-ui.rc")
-    require_repo_files "${script_ref}" "${required_files[@]}"
     xui_script_temp="/usr/bin/x-ui-temp.$$"
     rm -f "${xui_script_temp}"
-    curl -fLRo "${xui_script_temp}" "https://raw.githubusercontent.com/MHSanaei/3x-ui/${script_ref}/x-ui.sh"
+    if [[ "$tag_version" == source ]]; then
+        # The CLI must come from the same checkout as the panel.
+        tar -xzOf "$archive" x-ui/x-ui.sh > "$xui_script_temp"
+    else
+        local required_files=("x-ui.sh")
+        [[ $release == "alpine" ]] && required_files+=("x-ui.rc")
+        require_repo_files "${script_ref}" "${required_files[@]}"
+        curl -fLRo "${xui_script_temp}" "https://raw.githubusercontent.com/xiaozhou-159/3x-ui/${script_ref}/x-ui.sh"
+    fi
     if [[ $? -ne 0 ]]; then
         rm -f "${xui_script_temp}" "${archive}"
         echo -e "${red}Failed to download x-ui.sh${plain}"
@@ -2711,7 +2755,7 @@ install_x-ui() {
     if [[ $release == "alpine" ]]; then
         xui_rc_temp="/etc/init.d/x-ui.tmp.$$"
         rm -f "${xui_rc_temp}"
-        curl -fLRo "${xui_rc_temp}" "https://raw.githubusercontent.com/MHSanaei/3x-ui/${script_ref}/x-ui.rc"
+        curl -fLRo "${xui_rc_temp}" "https://raw.githubusercontent.com/xiaozhou-159/3x-ui/${script_ref}/x-ui.rc"
         if [[ $? -ne 0 ]]; then
             rm -f "${xui_rc_temp}"
             echo -e "${red}Failed to download x-ui.rc${plain}"
@@ -2777,13 +2821,13 @@ install_x-ui() {
             echo -e "${yellow}Service files not found in tar.gz, downloading from GitHub...${plain}"
             case "${release}" in
                 ubuntu | debian | armbian)
-                    service_unit_url="https://raw.githubusercontent.com/MHSanaei/3x-ui/${script_ref}/x-ui.service.debian"
+                    service_unit_url="https://raw.githubusercontent.com/xiaozhou-159/3x-ui/${script_ref}/x-ui.service.debian"
                     ;;
                 arch | manjaro | parch)
-                    service_unit_url="https://raw.githubusercontent.com/MHSanaei/3x-ui/${script_ref}/x-ui.service.arch"
+                    service_unit_url="https://raw.githubusercontent.com/xiaozhou-159/3x-ui/${script_ref}/x-ui.service.arch"
                     ;;
                 *)
-                    service_unit_url="https://raw.githubusercontent.com/MHSanaei/3x-ui/${script_ref}/x-ui.service.rhel"
+                    service_unit_url="https://raw.githubusercontent.com/xiaozhou-159/3x-ui/${script_ref}/x-ui.service.rhel"
                     ;;
             esac
 
@@ -2831,4 +2875,7 @@ install_x-ui() {
 
 echo -e "${green}Running...${plain}"
 install_base
-install_x-ui $1
+if [[ $# == 0 ]] && fork_has_no_stable_release; then
+    set -- source
+fi
+install_x-ui "$@"

@@ -634,3 +634,25 @@ func TestGetUpdateInfoForChannelReadsFreshMetadataAndIsolatesErrors(t *testing.T
 		t.Fatal("unknown channel should fail")
 	}
 }
+
+func TestSourceOnlyForkDoesNotAdvertiseAnUpdate(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dir)
+	dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	original := githubReleaseBaseURL
+	githubReleaseBaseURL = srv.URL
+	t.Cleanup(func() { githubReleaseBaseURL = original })
+	svc := &PanelService{}
+	info, err := svc.GetUpdateInfoForChannel(version.ChannelStable)
+	if err != nil || info == nil || info.CurrentVersion == "" || info.UpdateAvailable || info.LatestVersion != "" {
+		t.Fatalf("unexpected update state %+v, err=%v", info, err)
+	}
+	if _, err := svc.LatestPublishedVersion(t.Context(), version.ChannelStable); err == nil {
+		t.Fatal("update target should not resolve without a release")
+	}
+	if _, err := svc.GetUpdateInfoForChannel(version.ChannelDev); err == nil {
+		t.Fatal("missing dev tag must still be reported")
+	}
+}

@@ -43,7 +43,7 @@ type PanelUpdateInfo struct {
 }
 
 const (
-	panelUpdaterURL      = "https://raw.githubusercontent.com/MHSanaei/3x-ui/main/update.sh"
+	panelUpdaterURL      = "https://raw.githubusercontent.com/xiaozhou-159/3x-ui/main/update.sh"
 	maxPanelUpdaterBytes = 2 << 20
 	maxPanelReleaseBytes = 2 << 20
 	// devReleaseTag is the fixed-tag rolling pre-release the CI force-moves to the
@@ -76,11 +76,13 @@ func isDockerImage() bool {
 }
 
 var (
-	githubReleaseBaseURL   = "https://api.github.com/repos/MHSanaei/3x-ui/releases"
+	githubReleaseBaseURL   = "https://api.github.com/repos/xiaozhou-159/3x-ui/releases"
 	downloadPanelUpdaterFn = downloadPanelUpdater
 )
 
 // errDockerImageUpdate refuses an in-place update of files the image owns; masters show it for a Docker node.
+var errNoStableRelease = errors.New("this fork has no stable panel release")
+
 var errDockerImageUpdate = errors.New("this panel runs from a Docker image and cannot update itself: update the image and recreate the container on the host, with 'docker compose pull && docker compose up -d', or 'git pull && docker compose up -d --build' if you build it from the repository")
 
 var releaseCommitRegex = regexp.MustCompile(`(?i)commit=([0-9a-f]{7,40})`)
@@ -182,6 +184,11 @@ func (s *PanelService) LatestPublishedVersion(ctx context.Context, channel versi
 
 func getStableUpdateInfo(ctx context.Context) (*PanelUpdateInfo, error) {
 	latest, err := latestStableVersion(ctx)
+	// A source-only fork has no release yet. Leave LatestVersion empty on
+	// the dashboard, but keep returning an error to actual update requests.
+	if errors.Is(err, errNoStableRelease) {
+		return &PanelUpdateInfo{Channel: "stable", CurrentVersion: config.GetBaseVersion(), DockerImage: isDockerImage()}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -548,6 +555,9 @@ func fetchPanelRelease(ctx context.Context, tag string) (*service.Release, error
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if tag == "" && resp.StatusCode == http.StatusNotFound {
+		return nil, errNoStableRelease
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub API returned status %d: %s", resp.StatusCode, resp.Status)
 	}

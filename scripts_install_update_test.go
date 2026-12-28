@@ -573,7 +573,7 @@ fi
 			}
 			if tc.mode == "compact_tag" || tc.mode == "pretty_tag" {
 				if !strings.Contains(events, "archive-download ") ||
-					!strings.Contains(events, "https://github.com/MHSanaei/3x-ui/releases/download/v3.8.0/x-ui-linux-") ||
+					!strings.Contains(events, "https://github.com/xiaozhou-159/3x-ui/releases/download/v3.8.0/x-ui-linux-") ||
 					!strings.Contains(events, ".tar.gz") {
 					t.Errorf("latest response did not download the expected release URL: %q", events)
 				}
@@ -746,6 +746,8 @@ func TestInstallStagesArchiveBeforeRemovingExisting(t *testing.T) {
 		wantBackup bool
 		wantStart  bool
 	}{
+		{name: "fork source package installs the matching CLI", mode: "source", wantMsg: "source", wantStart: true},
+		{name: "failed fork build does not stop the running panel", mode: "build_failure", wantMsg: "Fork build failed", preStop: true},
 		{name: "corrupt archive leaves existing install untouched", mode: "corrupt", wantMsg: "Failed to extract", preStop: true},
 		{name: "archive missing binary leaves existing install untouched", mode: "missing_bin", wantMsg: "nonempty regular x-ui", preStop: true},
 		{name: "archive directory is not a panel binary", mode: "directory_bin", wantMsg: "nonempty regular x-ui", preStop: true},
@@ -838,6 +840,11 @@ xui_service="$TEST_ROOT/systemd"
 release=ubuntu
 load_xui_env() { :; }
 require_repo_files() { :; }
+build_fork_archive() {
+    [[ "$TEST_MODE" == source ]] || return 1
+    printf 'fork-menu' > "$TEST_ROOT/release/x-ui/x-ui.sh"
+    tar -czf "$1" -C "$TEST_ROOT/release" x-ui
+}
 arch() { printf 'amd64\n'; }
 systemctl() {
     printf 'systemctl %s\n' "$*" >> "$TEST_ROOT/events"
@@ -869,8 +876,8 @@ find() {
 curl() {
     if [[ "$*" == *"releases/latest"* && "$*" == *"%{url_effective}"* ]]; then
         case "$TEST_MODE" in
-            bad_tag_redirect) printf 'https://github.com/MHSanaei/3x-ui/releases/tag/../v3.8.0' ;;
-            *) printf 'https://github.com/MHSanaei/3x-ui/releases/latest' ;;
+            bad_tag_redirect) printf 'https://github.com/xiaozhou-159/3x-ui/releases/tag/../v3.8.0' ;;
+            *) printf 'https://github.com/xiaozhou-159/3x-ui/releases/latest' ;;
         esac
         return 0
     fi
@@ -909,6 +916,7 @@ curl() {
 }
 ` + waitForStagingInterrupt + installBody + `
 case "$TEST_MODE" in
+    source|build_failure) install_x-ui source ;;
     legacy) install_x-ui v3.7.0 ;;
     rolling) install_x-ui dev ;;
     bad_tag_redirect|bad_tag_api) install_x-ui ;;
@@ -922,7 +930,7 @@ esac
 			cmd.Dir = dir
 			cmd.Env = append(filterEnv(os.Environ(), "XUI_", "TEST_"), "TEST_ROOT="+dir, "TEST_MODE="+tc.mode)
 			out, err := runStagingScript(t, cmd, dir, tc.mode == "interrupted")
-			if (err == nil) != (tc.mode == "legacy" || tc.mode == "linked_bin" || tc.mode == "rolling") || !strings.Contains(string(out), tc.wantMsg) {
+			if (err == nil) != (tc.mode == "source" || tc.mode == "legacy" || tc.mode == "linked_bin" || tc.mode == "rolling") || !strings.Contains(string(out), tc.wantMsg) {
 				t.Fatalf("unexpected result, want message %q, got err=%v\n%s", tc.wantMsg, err, out)
 			}
 			if tc.mode == "interrupted" {
@@ -956,6 +964,9 @@ esac
 				}
 			}
 			events := readScriptState(t, dir, "events")
+			if tc.mode == "source" && readScriptState(t, dir, "bin/x-ui") != "fork-menu" {
+				t.Fatal("source install did not use the CLI in its archive")
+			}
 			if tc.mode == "legacy" {
 				if target, err := os.Readlink(filepath.Join(dir, "x-ui/bin/owned.dat")); err != nil || target != "missing-release-target" {
 					t.Errorf("release's dangling symlink was overwritten: %q (%v)", target, err)
@@ -991,7 +1002,7 @@ func TestResolveLatestTagFallsBackToCompactAPIResponse(t *testing.T) {
 	driver := `curl() {
     case "$*" in
         *api.github.com*) printf '%s' "$TEST_API_BODY" ;;
-        *releases/latest*) printf '%s' "${TEST_REDIRECT_URL:-https://github.com/MHSanaei/3x-ui/releases/latest}" ;;
+        *releases/latest*) printf '%s' "${TEST_REDIRECT_URL:-https://github.com/xiaozhou-159/3x-ui/releases/latest}" ;;
     esac
 }
 ` + fn + `printf '%s' "$(resolve_latest_tag)"` + "\n"
@@ -1043,7 +1054,7 @@ func TestResolveLatestTagFallsBackToCompactAPIResponse(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, bash, "-c", driver)
 		cmd.Env = append(filterEnv(os.Environ(), "XUI_", "TEST_"),
-			"TEST_REDIRECT_URL=https://github.com/MHSanaei/3x-ui/releases/tag/v3.13.0")
+			"TEST_REDIRECT_URL=https://github.com/xiaozhou-159/3x-ui/releases/tag/v3.13.0")
 		out, err := cmd.CombinedOutput()
 		if err != nil || string(out) != "v3.13.0" {
 			t.Fatalf("resolve_latest_tag = %q (err=%v), want %q", out, err, "v3.13.0")
@@ -1144,4 +1155,28 @@ func filterEnv(env []string, prefixes ...string) []string {
 		}
 	}
 	return out
+}
+
+func TestForkSourceFallback(t *testing.T) {
+	bash := requireBash(t)
+	driver := scriptFunction(t, "install.sh", "fork_has_no_stable_release") + `
+curl() {
+    [[ "$*" == *"https://api.github.com/repos/xiaozhou-159/3x-ui/releases/latest"* ]] || return 1
+    printf '%s' "$STUB_STATUS"
+    return "$STUB_RC"
+}
+fork_has_no_stable_release
+`
+	for _, tc := range []struct {
+		status, rc string
+		build      bool
+	}{
+		{"404", "0", true}, {"200", "0", false}, {"403", "0", false}, {"500", "0", false}, {"404", "28", false},
+	} {
+		cmd := exec.Command(bash, "-c", driver)
+		cmd.Env = append(os.Environ(), "STUB_STATUS="+tc.status, "STUB_RC="+tc.rc)
+		if (cmd.Run() == nil) != tc.build {
+			t.Errorf("source build selection is wrong for HTTP %s, curl exit %s", tc.status, tc.rc)
+		}
+	}
 }
